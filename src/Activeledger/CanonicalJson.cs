@@ -17,10 +17,16 @@ namespace Activeledger
     /// </summary>
     /// <remarks>
     /// Order matters and is not a stylistic choice. Activeledger signs the exact
-    /// bytes of <c>JSON.stringify($tx)</c> and does not canonicalise key order,
-    /// so a signer must reproduce the order the caller wrote. A
+    /// bytes of <c>JSON.stringify($tx)</c>: the ledger re-stringifies the signed
+    /// object, so JavaScript order applies (integer-like keys first, ascending,
+    /// then insertion order), and a signer must keep the order the caller wrote
+    /// for every other key. A
     /// <see cref="Dictionary{TKey,TValue}"/> gives no such guarantee, and
     /// <c>System.Text.Json</c> offers no ordering control for one.
+    /// <see cref="CanonicalJson"/> writes keys that are array indexes
+    /// (<c>"0"</c>, <c>"2"</c>, <c>"10"</c>, ...) first, in ascending numeric
+    /// order, as <c>JSON.stringify</c> does; <see cref="Keys"/> still lists
+    /// insertion order.
     /// </remarks>
     public sealed class JsonObject : IJsonValue
     {
@@ -148,7 +154,8 @@ namespace Activeledger
     /// <para>
     /// Signatures cover the exact bytes of <c>JSON.stringify($tx)</c> encoded
     /// UTF-8 -- no hash prefix, no length prefix, no domain separator, no key
-    /// sorting. A signature over bytes differing by one escape is invalid, and
+    /// sorting beyond JavaScript's own: keys that are array indexes are
+    /// written first, in ascending numeric order. A signature over bytes differing by one escape is invalid, and
     /// the ledger reports it as 1220 "Signature Incorrect", which says nothing
     /// about serialisation.
     /// </para>
@@ -185,7 +192,7 @@ namespace Activeledger
                 {
                     sb.Append('{');
                     var first = true;
-                    foreach (var entry in obj.Entries())
+                    foreach (var entry in JsOrder(obj))
                     {
                         if (!first) sb.Append(',');
                         first = false;
@@ -222,6 +229,69 @@ namespace Activeledger
                         "explicitly rather than relying on reflection - what gets signed is " +
                         "these exact bytes, so an inferred conversion would be a silent risk.");
             }
+        }
+
+        /// <summary>
+        /// The members of an object in the order <c>JSON.stringify</c> writes them.
+        /// </summary>
+        /// <remarks>
+        /// JavaScript does not keep insertion order for every key. Keys that are
+        /// array indexes -- <c>^(0|[1-9][0-9]*)$</c> with a value of at most
+        /// 4294967294 -- come first, in ascending numeric order, then every other
+        /// key in insertion order. The ledger re-stringifies the <c>$tx</c> it
+        /// parsed, so an object with <c>{"b":1,"2":2}</c> written in insertion
+        /// order would be signed as bytes the ledger never sees, and rejected
+        /// as 1220.
+        /// </remarks>
+        private static IEnumerable<KeyValuePair<string, IJsonValue?>> JsOrder(JsonObject obj)
+        {
+            List<KeyValuePair<uint, KeyValuePair<string, IJsonValue?>>>? indexed = null;
+            foreach (var entry in obj.Entries())
+            {
+                if (TryArrayIndex(entry.Key, out var index))
+                {
+                    indexed ??= new List<KeyValuePair<uint, KeyValuePair<string, IJsonValue?>>>();
+                    indexed.Add(new KeyValuePair<uint, KeyValuePair<string, IJsonValue?>>(index, entry));
+                }
+            }
+            if (indexed == null)
+            {
+                return obj.Entries();
+            }
+
+            indexed.Sort((a, b) => a.Key.CompareTo(b.Key));
+            var ordered = new List<KeyValuePair<string, IJsonValue?>>(obj.Count);
+            foreach (var pair in indexed)
+            {
+                ordered.Add(pair.Value);
+            }
+            foreach (var entry in obj.Entries())
+            {
+                if (!TryArrayIndex(entry.Key, out _))
+                {
+                    ordered.Add(entry);
+                }
+            }
+            return ordered;
+        }
+
+        /// <summary>Whether a key is a JavaScript array index, and its value.</summary>
+        internal static bool TryArrayIndex(string key, out uint index)
+        {
+            index = 0;
+            if (key.Length == 0 || key.Length > 10 || (key[0] == '0' && key.Length > 1))
+                return false;
+            ulong value = 0;
+            foreach (var c in key)
+            {
+                if (c < '0' || c > '9')
+                    return false;
+                value = value * 10 + (ulong)(c - '0');
+            }
+            if (value > 4294967294UL)
+                return false;
+            index = (uint)value;
+            return true;
         }
 
         /// <summary>

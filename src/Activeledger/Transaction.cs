@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 
 namespace Activeledger
 {
@@ -17,12 +18,13 @@ namespace Activeledger
         private readonly List<string> _sigOrder;
 
         internal Transaction(JsonObject body, Dictionary<string, string> sigs,
-            List<string> sigOrder, bool selfSign)
+            List<string> sigOrder, bool selfSign, string? territoriality = null)
         {
             Body = body;
             Sigs = sigs;
             _sigOrder = sigOrder;
             SelfSign = selfSign;
+            Territoriality = territoriality;
         }
 
         /// <summary>The <c>$tx</c> object. These are the bytes that get signed.</summary>
@@ -33,6 +35,12 @@ namespace Activeledger
 
         /// <summary>Whether the envelope carries <c>$selfsign</c>.</summary>
         public bool SelfSign { get; }
+
+        /// <summary>
+        /// The node reference sent as <c>$territoriality</c>, or null. It is on
+        /// the envelope, not in <c>$tx</c>, so it is not signed.
+        /// </summary>
+        public string? Territoriality { get; }
 
         /// <summary>The full envelope, as submitted.</summary>
         public JsonObject Envelope()
@@ -47,7 +55,12 @@ namespace Activeledger
             {
                 sigs.Set(label, Sigs[label]);
             }
-            return envelope.Set("$sigs", sigs);
+            envelope.Set("$sigs", sigs);
+            if (!string.IsNullOrEmpty(Territoriality))
+            {
+                envelope.Set("$territoriality", Territoriality!);
+            }
+            return envelope;
         }
 
         /// <summary>The envelope serialised for submission.</summary>
@@ -96,15 +109,19 @@ namespace Activeledger
     /// Builds an ordinary transaction.
     /// </summary>
     /// <remarks>
-    /// Insertion order is preserved throughout, because the ledger does not
-    /// canonicalise key order and the signature covers the order actually
-    /// written.
+    /// Insertion order is preserved throughout, because the signature covers
+    /// the order actually written. The ledger re-stringifies the signed
+    /// object, so JavaScript order applies: integer-like keys first,
+    /// ascending, then insertion order.
     /// </remarks>
     public sealed class TransactionBuilder
     {
         private string? _namespace;
         private string? _contract;
         private string? _entry;
+        private string? _expire;
+        private bool _leader;
+        private string? _territoriality;
         private readonly JsonObject _inputs = new JsonObject();
         private readonly JsonObject _outputs = new JsonObject();
         private readonly JsonObject _readonly = new JsonObject();
@@ -140,14 +157,51 @@ namespace Activeledger
         }
 
         /// <summary>
+        /// Sets <c>$expire</c>: after this time, nodes refuse the transaction.
+        /// </summary>
+        /// <remarks>
+        /// Setting it also stops the same signed transaction being accepted
+        /// twice: a repeat is refused with <c>Transaction Exists</c> rather
+        /// than run again. Set it on anything you might retry. Written as
+        /// ISO 8601 UTC with milliseconds, the form JavaScript's
+        /// <c>toISOString</c> gives.
+        /// </remarks>
+        public TransactionBuilder Expire(DateTimeOffset when)
+        {
+            _expire = when.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
+            return this;
+        }
+
+        /// <summary>
+        /// Sets <c>$leader</c>: asks for leader mode, where the node that owns
+        /// the stream commits as soon as its own vote is yes. It is signed.
+        /// Omitted when false.
+        /// </summary>
+        /// <remarks>
+        /// Only applies when the transaction writes streams owned by one node
+        /// and the contract accepts it; otherwise it runs as a normal
+        /// transaction. Cannot be combined with <see cref="Territoriality"/>.
+        /// </remarks>
+        public TransactionBuilder Leader(bool on = true) { _leader = on; return this; }
+
+        /// <summary>
+        /// Sets <c>$territoriality</c> on the envelope: the node that must
+        /// write first. It is not signed. Cannot be combined with
+        /// <see cref="Leader"/>, which the node refuses. An empty string counts
+        /// as not set and is not sent, as the node treats it.
+        /// </summary>
+        public TransactionBuilder Territoriality(string node) { _territoriality = node; return this; }
+
+        /// <summary>
         /// Adds a stream to <c>$r</c>, the read-only set.
         /// </summary>
         /// <remarks>
-        /// This is how state is read from Activeledger. There is no separate
-        /// read API: a node's storage service listens only on its own host, so
-        /// reading is a transaction like anything else. The contract receives
-        /// the named streams and hands values back with <c>returnToRemote</c>,
-        /// which arrive in <see cref="LedgerResponse.Responses"/>.
+        /// The contract receives the named streams and can hand values back
+        /// with <c>returnToRemote</c>, which arrive in
+        /// <see cref="LedgerResponse.Responses"/>. To read a stream's stored
+        /// state without a transaction, a node also serves
+        /// <c>POST /a/stream</c> and <c>GET /a/status</c> on its API port;
+        /// see the Activeledger API guide.
         /// </remarks>
         public TransactionBuilder ReadOnly(string label, string streamId)
         {
@@ -167,6 +221,10 @@ namespace Activeledger
                 throw new InvalidOperationException("contract is required");
             if (_signers.Count == 0)
                 throw new InvalidOperationException("at least one input with a signing key is required");
+            // The node tests $territoriality for truthiness, so an empty
+            // string is not territorial and does not conflict with leader.
+            if (_leader && !string.IsNullOrEmpty(_territoriality))
+                throw new InvalidOperationException("leader mode and territoriality cannot be combined; the node refuses both");
 
             var body = new JsonObject();
             if (!string.IsNullOrEmpty(_entry))
@@ -176,6 +234,8 @@ namespace Activeledger
             body.Set("$namespace", _namespace!).Set("$contract", _contract!).Set("$i", _inputs);
             if (_outputs.Count > 0) body.Set("$o", _outputs);
             if (_readonly.Count > 0) body.Set("$r", _readonly);
+            if (_expire != null) body.Set("$expire", _expire);
+            if (_leader) body.Set("$leader", true);
 
             var message = CanonicalJson.Bytes(body);
             var sigs = new Dictionary<string, string>();
@@ -183,7 +243,7 @@ namespace Activeledger
             {
                 sigs[label] = Convert.ToBase64String(_signers[label].Sign(message));
             }
-            return new Transaction(body, sigs, _signOrder, selfSign: false);
+            return new Transaction(body, sigs, _signOrder, selfSign: false, _territoriality);
         }
     }
 }

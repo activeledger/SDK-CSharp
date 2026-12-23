@@ -256,11 +256,28 @@ var tx = Transaction.Builder()
     .Input(streamId, signer, payload)        // repeat for multiple signers
     .Output(otherStream, payload)            // optional
     .ReadOnly("label", someStreamId)         // optional, see "Reading state"
+    .Expire(DateTimeOffset.UtcNow.AddMinutes(5)) // optional, $expire
+    .Leader()                                // optional, $leader: true
     .Build();
 ```
 
 Every signer signs the *same* bytes: the canonical form of `$tx`. `$sigs` is
 keyed by input stream id.
+
+`$tx` is written exactly as JavaScript's `JSON.stringify` writes it, because
+the node verifies against its own `JSON.stringify` of the `$tx` it parsed.
+`JsonObject` keeps insertion order, with one exception that JavaScript makes
+too: keys that are array indexes (`"0"`, `"2"`, `"10"`, up to `"4294967294"`)
+are written first, in ascending numeric order. So `{"b":1,"2":2}` is signed as
+`{"2":2,"b":1}`.
+
+`Expire` sets `$tx.$expire`. After that time nodes refuse the transaction, and
+a repeat of the same signed transaction is refused with `Transaction Exists`
+instead of running twice, so set it on anything you might retry. `Leader`
+sets `$tx.$leader: true`, asking the node that owns the stream to commit on its
+own vote; it only applies when the streams written belong to one node. Both
+are signed. `Territoriality(node)` sets `$territoriality` on the envelope (not
+signed); the node refuses it together with `$leader`, so `Build` does too.
 
 Onboarding is different in two ways that catch every port, so it has its own
 method:
@@ -279,9 +296,8 @@ string json    = tx.ToJson();         // the full envelope, as submitted
 
 ## Reading state
 
-There is no read API. A node's storage service listens only on that node's own
-host, so reading state is a transaction like any other: name the streams in
-`$r`, and the contract hands values back with `returnToRemote`.
+A contract can read streams for you: name them in `$r`, and the contract hands
+values back with `returnToRemote`.
 
 ```csharp
 var tx = Transaction.Builder()
@@ -301,6 +317,12 @@ foreach (var value in response.Responses)
 ```
 
 `response.NewStreams` gives the ids of any streams the transaction created.
+
+To read stored state without a transaction, a node also serves
+`POST /a/stream` (stream state, `<id>:stream` metadata and `<umid>:umid`
+transactions, by id) and `GET /a/status` on its API port. This SDK has no
+methods for them yet; see the
+[API guide](https://github.com/activeledger/activeledger/blob/master/docs/guide/api.md).
 
 ## Events (SSE) - deprecated
 
