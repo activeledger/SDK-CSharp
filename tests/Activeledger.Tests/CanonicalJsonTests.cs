@@ -73,8 +73,9 @@ namespace Activeledger.Tests
             Assert.Equal(Reference["float"], CanonicalJson.Stringify(built));
         }
 
-        // The ledger does not canonicalise key order, so the signer reproduces
-        // whatever order the caller built. These keys are not alphabetical.
+        // The ledger re-stringifies the signed object, so JavaScript order
+        // applies: integer-like keys first, ascending, then insertion order.
+        // These keys are not integer-like and not alphabetical.
         [Fact]
         public void KeyOrderIsInsertionOrderNotSorted()
         {

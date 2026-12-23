@@ -246,6 +246,17 @@ namespace Activeledger.Tests
         }
 
         [Fact]
+        public void EmptyTerritorialityIsNotSetAndDoesNotConflictWithLeader()
+        {
+            var tx = Transaction.Builder()
+                .Namespace("default").Contract("c").Input("sid", Key())
+                .Leader().Territoriality("")
+                .Build();
+
+            Assert.DoesNotContain("$territoriality", tx.ToJson());
+        }
+
+        [Fact]
         public void EnvelopeIsRebuiltIdenticallyEachTime()
         {
             var tx = Transaction.Onboard(Key());

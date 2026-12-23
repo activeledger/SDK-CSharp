@@ -17,8 +17,10 @@ namespace Activeledger
     /// </summary>
     /// <remarks>
     /// Order matters and is not a stylistic choice. Activeledger signs the exact
-    /// bytes of <c>JSON.stringify($tx)</c> and does not canonicalise key order,
-    /// so a signer must reproduce the order the caller wrote. A
+    /// bytes of <c>JSON.stringify($tx)</c>: the ledger re-stringifies the signed
+    /// object, so JavaScript order applies (integer-like keys first, ascending,
+    /// then insertion order), and a signer must keep the order the caller wrote
+    /// for every other key. A
     /// <see cref="Dictionary{TKey,TValue}"/> gives no such guarantee, and
     /// <c>System.Text.Json</c> offers no ordering control for one.
     /// <see cref="CanonicalJson"/> writes keys that are array indexes

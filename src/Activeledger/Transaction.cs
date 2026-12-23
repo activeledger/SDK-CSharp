@@ -56,9 +56,9 @@ namespace Activeledger
                 sigs.Set(label, Sigs[label]);
             }
             envelope.Set("$sigs", sigs);
-            if (Territoriality != null)
+            if (!string.IsNullOrEmpty(Territoriality))
             {
-                envelope.Set("$territoriality", Territoriality);
+                envelope.Set("$territoriality", Territoriality!);
             }
             return envelope;
         }
@@ -109,9 +109,10 @@ namespace Activeledger
     /// Builds an ordinary transaction.
     /// </summary>
     /// <remarks>
-    /// Insertion order is preserved throughout, because the ledger does not
-    /// canonicalise key order and the signature covers the order actually
-    /// written.
+    /// Insertion order is preserved throughout, because the signature covers
+    /// the order actually written. The ledger re-stringifies the signed
+    /// object, so JavaScript order applies: integer-like keys first,
+    /// ascending, then insertion order.
     /// </remarks>
     public sealed class TransactionBuilder
     {
@@ -186,7 +187,8 @@ namespace Activeledger
         /// <summary>
         /// Sets <c>$territoriality</c> on the envelope: the node that must
         /// write first. It is not signed. Cannot be combined with
-        /// <see cref="Leader"/>, which the node refuses.
+        /// <see cref="Leader"/>, which the node refuses. An empty string counts
+        /// as not set and is not sent, as the node treats it.
         /// </summary>
         public TransactionBuilder Territoriality(string node) { _territoriality = node; return this; }
 
@@ -219,7 +221,9 @@ namespace Activeledger
                 throw new InvalidOperationException("contract is required");
             if (_signers.Count == 0)
                 throw new InvalidOperationException("at least one input with a signing key is required");
-            if (_leader && _territoriality != null)
+            // The node tests $territoriality for truthiness, so an empty
+            // string is not territorial and does not conflict with leader.
+            if (_leader && !string.IsNullOrEmpty(_territoriality))
                 throw new InvalidOperationException("leader mode and territoriality cannot be combined; the node refuses both");
 
             var body = new JsonObject();
