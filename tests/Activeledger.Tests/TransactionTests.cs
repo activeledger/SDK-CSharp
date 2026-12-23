@@ -200,6 +200,52 @@ namespace Activeledger.Tests
         }
 
         [Fact]
+        public void ExpireAndLeaderAreSignedInTheBody()
+        {
+            var tx = Transaction.Builder()
+                .Namespace("default").Contract("c").Input("sid", Key())
+                .Expire(new DateTimeOffset(2027, 1, 2, 4, 5, 6, 7, TimeSpan.FromHours(1)))
+                .Leader()
+                .Build();
+
+            Assert.EndsWith(",\"$expire\":\"2027-01-02T03:05:06.007Z\",\"$leader\":true}",
+                CanonicalJson.Stringify(tx.Body));
+        }
+
+        [Fact]
+        public void LeaderFalseAndNoExpireLeaveTheBodyAlone()
+        {
+            var json = CanonicalJson.Stringify(Transaction.Builder()
+                .Namespace("default").Contract("c").Input("sid", Key()).Leader(false).Build().Body);
+
+            Assert.DoesNotContain("$leader", json);
+            Assert.DoesNotContain("$expire", json);
+        }
+
+        [Fact]
+        public void TerritorialityIsOnTheEnvelopeAndNotSigned()
+        {
+            var tx = Transaction.Builder()
+                .Namespace("default").Contract("c").Input("sid", Key())
+                .Territoriality("node-a")
+                .Build();
+
+            Assert.DoesNotContain("$territoriality", CanonicalJson.Stringify(tx.Body));
+            using var doc = JsonDocument.Parse(tx.ToJson());
+            Assert.Equal("node-a", doc.RootElement.GetProperty("$territoriality").GetString());
+        }
+
+        [Fact]
+        public void LeaderAndTerritorialityAreRefusedTogether()
+        {
+            var builder = Transaction.Builder()
+                .Namespace("default").Contract("c").Input("sid", Key())
+                .Leader().Territoriality("node-a");
+
+            Assert.Throws<InvalidOperationException>(() => builder.Build());
+        }
+
+        [Fact]
         public void EnvelopeIsRebuiltIdenticallyEachTime()
         {
             var tx = Transaction.Onboard(Key());
