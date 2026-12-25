@@ -359,19 +359,52 @@ namespace Activeledger.Tests
 
         // ---- transport failures ----
 
-        [Fact]
-        public async Task TheTimeoutCoversAReplyBodyThatStalls()
-        {
-            using var server = new Loopback(async (s, _) =>
+        /// <summary>A server that stalls before the headers, or part way through the body.</summary>
+        private static Loopback Stalling(bool afterHeaders, TaskCompletionSource<bool> stalled) =>
+            new Loopback(async (s, _) =>
             {
-                await Write(s, "HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{");
+                if (afterHeaders)
+                {
+                    await Write(s, "HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{");
+                }
+                stalled.TrySetResult(true);
                 await WaitForDisconnect(s);
             });
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ATimeoutIsATaskCanceledExceptionWithATimeoutExceptionInside(bool afterHeaders)
+        {
+            using var server = Stalling(afterHeaders, new TaskCompletionSource<bool>());
             using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(300) };
             using var client = new ActiveledgerClient(server.Url, http);
 
-            await Assert.ThrowsAsync<TaskCanceledException>(
+            var error = await Assert.ThrowsAsync<TaskCanceledException>(
                 () => client.SubmitRawAsync("{}")).WaitAsync(Patience);
+
+            Assert.IsType<TimeoutException>(error.InnerException);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ACallersCancellationCarriesTheCallersToken(bool afterHeaders)
+        {
+            var stalled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var server = Stalling(afterHeaders, stalled);
+            using var client = new ActiveledgerClient(server.Url);
+            using var cancel = new CancellationTokenSource();
+
+            var submit = client.SubmitRawAsync("{}", cancel.Token);
+            await stalled.Task.WaitAsync(Patience);
+            // Long enough for the client to have read the headers it was sent.
+            await Task.Delay(200);
+            cancel.Cancel();
+
+            var error = await Assert.ThrowsAsync<TaskCanceledException>(() => submit).WaitAsync(Patience);
+            Assert.Equal(cancel.Token, error.CancellationToken);
+            Assert.IsNotType<TimeoutException>(error.InnerException);
         }
 
         [Fact]

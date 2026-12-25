@@ -72,7 +72,8 @@ if (!response.Committed)
 because redirects are not followed: a 3xx reply is a response with `Committed`
 false. If you pass your own `HttpClient`, set `AllowAutoRedirect = false` on its
 handler. A reply may be up to 32 MiB; a larger one throws
-`HttpRequestException`.
+`HttpRequestException`. Redirects are also not followed for the deprecated
+`SubscribeAsync` methods: a 3xx reply throws `HttpRequestException`.
 
 ## Seeds and recovery phrases
 
@@ -287,11 +288,12 @@ signed); the node refuses it together with `$leader`, so `Build` does too.
 
 **Next release** (not in v2.6.1):
 
-- Any `$stream` given in an input or output payload must be a string, or
-  `Build` throws `InvalidOperationException`.
+- Any `$stream` given in an input or output payload must be a string
+  (null counts as not set), or `Build` throws `InvalidOperationException`.
 - An integer must be exact as a JavaScript number, because that is how the
   ledger holds it. Every integer up to 2^53 is. A larger one that is not, such
   as `9007199254740993`, throws `ArgumentException`: send it as a string.
+  Send .NET ticks or nanoseconds as a string.
 
 Onboarding is different in two ways that catch every port, so it has its own
 method:

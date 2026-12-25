@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Net.Http;
 using System.Runtime.CompilerServices;
@@ -247,6 +248,11 @@ namespace Activeledger
         /// <exception cref="HttpRequestException">
         /// The request failed, or the reply body is larger than 32 MiB.
         /// </exception>
+        /// <exception cref="TaskCanceledException">
+        /// <paramref name="cancellationToken"/> was cancelled, or the client's
+        /// timeout elapsed, in which case the inner exception is a
+        /// <see cref="TimeoutException"/>.
+        /// </exception>
         public async Task<LedgerResponse> SubmitRawAsync(string body, CancellationToken cancellationToken = default)
         {
             // HttpClient.Timeout stops at the headers with ResponseHeadersRead,
@@ -258,11 +264,26 @@ namespace Activeledger
             {
                 Content = new StringContent(body, new UTF8Encoding(false), "application/json"),
             };
-            using var response = await _http
-                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
-                .ConfigureAwait(false);
-            var raw = await ReadBodyAsync(response.Content, timeout.Token).ConfigureAwait(false);
-            return new LedgerResponse(raw, (int)response.StatusCode);
+            try
+            {
+                using var response = await _http
+                    .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
+                    .ConfigureAwait(false);
+                var raw = await ReadBodyAsync(response.Content, timeout.Token).ConfigureAwait(false);
+                return new LedgerResponse(raw, (int)response.StatusCode);
+            }
+            // The same exceptions HttpClient itself reports, rather than ones
+            // that carry the linked token above.
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw new TaskCanceledException(Task.FromCanceled(cancellationToken));
+            }
+            catch (OperationCanceledException e) when (timeout.IsCancellationRequested)
+            {
+                var message = "The request was canceled due to the configured HttpClient.Timeout of " +
+                    $"{_http.Timeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)} seconds elapsing.";
+                throw new TaskCanceledException(message, new TimeoutException(message, e));
+            }
         }
 
         private async Task<string> ReadBodyAsync(HttpContent content, CancellationToken cancellationToken)
@@ -291,7 +312,7 @@ namespace Activeledger
             }
             catch (Exception) when (cancellationToken.IsCancellationRequested)
             {
-                throw new TaskCanceledException("The request was canceled or timed out while reading the reply");
+                throw new OperationCanceledException(cancellationToken);
             }
             catch (IOException e)
             {

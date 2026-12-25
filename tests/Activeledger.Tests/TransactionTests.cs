@@ -244,7 +244,6 @@ namespace Activeledger.Tests
             {
                 new JsonObject().Set("$stream", 5),
                 new JsonObject().Set("$stream", true),
-                new JsonObject().SetNull("$stream"),
                 new JsonObject().Set("$stream", new JsonObject()),
             })
             {
@@ -259,6 +258,10 @@ namespace Activeledger.Tests
             var named = new JsonObject().Set("$stream", "sid");
             Assert.Contains("\"$stream\":\"sid\"",
                 Start().Input("label", Key(), named).Output("to", named).Build().ToJson());
+
+            // The node treats null as not set, so it is written as given.
+            Assert.Contains("\"$i\":{\"sid\":{\"$stream\":null}}",
+                Start().Input("sid", Key(), new JsonObject().SetNull("$stream")).Build().ToJson());
         }
 
         [Fact]

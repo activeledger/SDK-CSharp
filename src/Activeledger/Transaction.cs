@@ -253,8 +253,9 @@ namespace Activeledger
         {
             foreach (var entry in streams.Entries())
             {
-                if (entry.Value is JsonObject payload && payload.Has("$stream") &&
-                    !(payload.Get("$stream") is JsonString { Value: not null }))
+                // The node treats a null $stream as not set.
+                if (entry.Value is JsonObject payload && payload.Get("$stream") is { } stream &&
+                    !(stream is JsonString))
                 {
                     throw new InvalidOperationException($"$stream in {section} \"{entry.Key}\" must be a string");
                 }
