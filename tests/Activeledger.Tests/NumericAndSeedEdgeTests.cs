@@ -68,6 +68,17 @@ namespace Activeledger.Tests
             Assert.Throws<ArgumentException>(() => new JsonArray().Add(value));
         }
 
+        // The doubles either side of a power of two are not evenly spaced.
+        [Theory]
+        [InlineData(-24, "5.960464477539063e-8")]
+        [InlineData(89, "6.189700196426902e+26")]
+        [InlineData(-1017, "7.120236347223045e-307")]
+        public void PowersOfTwoPrintTheShortestForm(int exponent, string expected)
+        {
+            Assert.Equal(expected, CanonicalJson.JsNumber(Math.Pow(2, exponent)));
+            Assert.Equal("-" + expected, CanonicalJson.JsNumber(-Math.Pow(2, exponent)));
+        }
+
         // Not exact as doubles, but JavaScript prints the same digits.
         [Fact]
         public void AnIntegerJavaScriptPrintsUnchangedIsAccepted()

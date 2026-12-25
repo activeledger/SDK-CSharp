@@ -405,6 +405,22 @@ namespace Activeledger
                     text = candidate;
                     break;
                 }
+
+                // At a power of two the doubles below are closer together than
+                // those above, so the nearest decimal can miss where the next
+                // one up round-trips. A last digit of 9 would carry into a
+                // shorter decimal, which an earlier pass has already tried.
+                var last = candidate.IndexOf('E') - 1;
+                if (candidate[last] != '9')
+                {
+                    var up = candidate.Substring(0, last) + (char)(candidate[last] + 1) + candidate.Substring(last + 1);
+                    if (double.TryParse(up, NumberStyles.Float, CultureInfo.InvariantCulture, out back)
+                        && back == value)
+                    {
+                        text = up;
+                        break;
+                    }
+                }
             }
 
             var split = text.IndexOf('E');
