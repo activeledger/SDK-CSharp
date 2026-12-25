@@ -68,6 +68,12 @@ if (!response.Committed)
 }
 ```
 
+**Next release** (not in v2.6.1): the client URL must be the node's own URL,
+because redirects are not followed: a 3xx reply is a response with `Committed`
+false. If you pass your own `HttpClient`, set `AllowAutoRedirect = false` on its
+handler. A reply may be up to 32 MiB; a larger one throws
+`HttpRequestException`.
+
 ## Seeds and recovery phrases
 
 ```csharp
@@ -278,6 +284,14 @@ sets `$tx.$leader: true`, asking the node that owns the stream to commit on its
 own vote; it only applies when the streams written belong to one node. Both
 are signed. `Territoriality(node)` sets `$territoriality` on the envelope (not
 signed); the node refuses it together with `$leader`, so `Build` does too.
+
+**Next release** (not in v2.6.1):
+
+- Any `$stream` given in an input or output payload must be a string, or
+  `Build` throws `InvalidOperationException`.
+- An integer must be exact as a JavaScript number, because that is how the
+  ledger holds it. Every integer up to 2^53 is. A larger one that is not, such
+  as `9007199254740993`, throws `ArgumentException`: send it as a string.
 
 Onboarding is different in two ways that catch every port, so it has its own
 method:

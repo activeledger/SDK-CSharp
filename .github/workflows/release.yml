@@ -23,9 +23,20 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ inputs.version }}
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      # Every later step uses the version in a tag name, a file or a command,
+      # so its format is checked first. It reaches the shell through env.
+      - name: Check the version
+        run: |
+          if ! [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::version must look like 1.2.3 or 1.2.3-rc.1"
+            exit 1
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: "9.0.x"
 
@@ -35,7 +46,7 @@ jobs:
       - name: Bump
         run: |
           set -eu
-          v="${{ inputs.version }}"
+          v="$RELEASE_VERSION"
           sed -i "s|<Version>[^<]*</Version>|<Version>$v</Version>|" src/Activeledger/Activeledger.csproj
           grep -q "<Version>$v</Version>" src/Activeledger/Activeledger.csproj
 
@@ -49,12 +60,12 @@ jobs:
           set -eu
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git commit -am "chore(release): v${{ inputs.version }}"
-          git tag -a "v${{ inputs.version }}" -m "v${{ inputs.version }}"
+          git commit -am "chore(release): v$RELEASE_VERSION"
+          git tag -a "v$RELEASE_VERSION" -m "v$RELEASE_VERSION"
           git push origin HEAD:master
-          git push origin "v${{ inputs.version }}"
+          git push origin "v$RELEASE_VERSION"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nupkg
           path: nupkg/
@@ -62,7 +73,7 @@ jobs:
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v${{ inputs.version }}" --title "v${{ inputs.version }}" --generate-notes nupkg/*.nupkg
+        run: gh release create "v$RELEASE_VERSION" --title "v$RELEASE_VERSION" --generate-notes nupkg/*.nupkg
 
   publish:
     needs: release
@@ -73,7 +84,7 @@ jobs:
     outputs:
       published: ${{ steps.push.outcome == 'success' }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: nupkg
           path: nupkg/
@@ -84,7 +95,7 @@ jobs:
       # long-lived key is stored in the repository.
       - name: Log in to nuget.org
         id: login
-        uses: NuGet/login@v1
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
         with:
           user: admwalker
 
@@ -101,16 +112,18 @@ jobs:
     if: ${{ needs.publish.outputs.published == 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
           dotnet-version: "9.0.x"
 
       # NuGet indexes a new version asynchronously, so retry rather than fail -
       # but do not pass silently if it never appears.
       - name: Restore from nuget.org and use it
+        env:
+          RELEASE_VERSION: ${{ needs.release.outputs.version }}
         run: |
           set -eu
-          v="${{ needs.release.outputs.version }}"
+          v="$RELEASE_VERSION"
           dotnet new console -o consumer && cd consumer
           for i in $(seq 1 12); do
             dotnet add package Activeledger.SDK -v "$v" && break

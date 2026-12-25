@@ -325,7 +325,54 @@ namespace Activeledger.Tests
             Assert.Equal(padding.Length, response.Responses[0].GetProperty("blob").GetString()!.Length);
         }
 
+        [Theory]
+        [InlineData(302)]
+        [InlineData(307)]
+        [InlineData(308)]
+        public async Task ARedirectIsReportedAndNotFollowed(int status)
+        {
+            using var server = new Loopback((s, _) => Write(s,
+                $"HTTP/1.1 {status} Status\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+            using var client = new ActiveledgerClient(server.Url);
+
+            var response = await client.SubmitRawAsync("{}");
+
+            Assert.False(response.Committed);
+            Assert.Equal(status, response.StatusCode);
+            Assert.Single(server.Requests);
+        }
+
+        [Fact]
+        public async Task AReplyIsReadUpToTheSizeLimitAndRefusedAboveIt()
+        {
+            const int limit = 32 * 1024 * 1024;
+            var size = limit;
+            using var server = new Loopback((s, _) => Reply(s, 200, new string(' ', size)));
+            using var client = new ActiveledgerClient(server.Url);
+
+            Assert.Equal(limit, (await client.SubmitRawAsync("{}")).Raw.Length);
+
+            size = limit + 1;
+            var error = await Assert.ThrowsAsync<HttpRequestException>(() => client.SubmitRawAsync("{}"));
+            Assert.Contains("byte limit", error.Message);
+        }
+
         // ---- transport failures ----
+
+        [Fact]
+        public async Task TheTimeoutCoversAReplyBodyThatStalls()
+        {
+            using var server = new Loopback(async (s, _) =>
+            {
+                await Write(s, "HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{");
+                await WaitForDisconnect(s);
+            });
+            using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(300) };
+            using var client = new ActiveledgerClient(server.Url, http);
+
+            await Assert.ThrowsAsync<TaskCanceledException>(
+                () => client.SubmitRawAsync("{}")).WaitAsync(Patience);
+        }
 
         [Fact]
         public async Task ARefusedConnectionSurfacesAsAnHttpRequestExceptionOnEveryCall()

@@ -124,7 +124,7 @@ namespace Activeledger
                 if (!index.TryGetValue(words[position], out var value))
                 {
                     throw new ArgumentException(
-                        $"word {position + 1} (\"{words[position]}\") is not in the BIP-39 " +
+                        $"word {position + 1} is not in the BIP-39 " +
                         "English wordlist",
                         nameof(phrase));
                 }

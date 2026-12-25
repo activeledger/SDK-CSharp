@@ -40,13 +40,42 @@ namespace Activeledger.Tests
             Assert.Equal(expected, CanonicalJson.JsNumber(value));
         }
 
-        // A long is widened to a double, as the ledger's JavaScript would
-        // parse it, so the extremes lose their low digits.
-        [Fact]
-        public void LongExtremesTakeDoublePrecisionLikeEverythingElse()
+        // The ledger holds every number as a double, so an integer a double
+        // cannot hold is refused.
+        [Theory]
+        [InlineData(9007199254740993L)]
+        [InlineData(-9007199254740993L)]
+        [InlineData((1L << 62) + 1)]
+        [InlineData(long.MaxValue)]
+        [InlineData(long.MinValue + 1)]
+        public void AnIntegerThatIsNotExactAsADoubleIsRefused(long value)
         {
-            Assert.Equal("{\"n\":9223372036854776000}",
-                CanonicalJson.Stringify(new JsonObject().Set("n", long.MaxValue)));
+            var error = Assert.Throws<ArgumentException>(() => new JsonObject().Set("n", value));
+            Assert.StartsWith($"{value} cannot be represented exactly", error.Message);
+            Assert.Throws<ArgumentException>(() => new JsonArray().Add(value));
+            Assert.Throws<ArgumentException>(() => new JsonNumber(value));
+        }
+
+        [Theory]
+        [InlineData(9007199254740993UL)]
+        [InlineData((1UL << 63) + 1)]
+        [InlineData(ulong.MaxValue)]
+        public void AnUnsignedIntegerThatIsNotExactAsADoubleIsRefused(ulong value)
+        {
+            Assert.Throws<ArgumentException>(() => new JsonObject().Set("n", value));
+            Assert.Throws<ArgumentException>(() => new JsonArray().Add(value));
+        }
+
+        [Fact]
+        public void AnIntegerThatIsExactAsADoubleIsWrittenAsJavaScriptWritesIt()
+        {
+            Assert.Equal(
+                "[9007199254740991,-9007199254740991,9007199254740992,-9007199254740992," +
+                "9007199254740994,4611686018427388000,-9223372036854776000,9223372036854776000]",
+                CanonicalJson.Stringify(new JsonArray()
+                    .Add(9007199254740991L).Add(-9007199254740991L)
+                    .Add(9007199254740992L).Add(-9007199254740992L)
+                    .Add(9007199254740994L).Add(1L << 62).Add(long.MinValue).Add(1UL << 63)));
             Assert.Equal("{\"n\":-9223372036854776000}",
                 CanonicalJson.Stringify(new JsonObject().Set("n", long.MinValue)));
             Assert.Equal("[0,1,-1]",
@@ -154,8 +183,8 @@ namespace Activeledger.Tests
 
             var error = Assert.Throws<ArgumentException>(() => RecoveryPhrase.Validate(phrase));
 
-            Assert.Contains("word 12", error.Message);
-            Assert.Contains("zzzzzz", error.Message);
+            Assert.Contains("word 12 ", error.Message);
+            Assert.DoesNotContain("zzzzzz", error.Message);
         }
 
         // The wordlist is lowercase, and matching is exact: a capitalised

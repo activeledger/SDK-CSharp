@@ -245,13 +245,13 @@ namespace Activeledger.Tests
         }
 
         [Fact]
-        public void AWordOutsideTheWordlistIsNamed()
+        public void AWordOutsideTheWordlistIsReportedByPosition()
         {
             var error = Assert.Throws<ArgumentException>(() =>
                 RecoveryPhrase.ToSeed(string.Concat(Enumerable.Repeat("abandon ", 11)) + "zzzz"));
 
-            Assert.Contains("zzzz", error.Message);
-            Assert.Contains("word 12", error.Message);
+            Assert.Contains("word 12 ", error.Message);
+            Assert.DoesNotContain("zzzz", error.Message);
         }
 
         [Fact]
