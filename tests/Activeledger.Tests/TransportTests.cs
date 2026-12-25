@@ -372,6 +372,48 @@ namespace Activeledger.Tests
             Assert.Contains("1000 byte limit", error.Message);
         }
 
+        private sealed class RecordingHandler : HttpMessageHandler
+        {
+            public HttpRequestMessage? Request { get; private set; }
+
+            protected override Task<HttpResponseMessage> SendAsync(
+                HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                Request = request;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") });
+            }
+        }
+
+        [Fact]
+        public async Task TheCallersHttpClientVersionDefaultsApplyToASubmission()
+        {
+            var handler = new RecordingHandler();
+            using var http = new HttpClient(handler)
+            {
+                DefaultRequestVersion = HttpVersion.Version20,
+                DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            };
+            using var client = new ActiveledgerClient("http://127.0.0.1", http);
+
+            await client.SubmitRawAsync("{}");
+
+            Assert.Equal(HttpVersion.Version20, handler.Request!.Version);
+            Assert.Equal(HttpVersionPolicy.RequestVersionExact, handler.Request.VersionPolicy);
+        }
+
+        [Fact]
+        public async Task TheCallersHttpClientDefaultHeadersApplyToASubmission()
+        {
+            var handler = new RecordingHandler();
+            using var http = new HttpClient(handler);
+            http.DefaultRequestHeaders.Add("X-Caller", "yes");
+            using var client = new ActiveledgerClient("http://127.0.0.1", http);
+
+            await client.SubmitRawAsync("{}");
+
+            Assert.Equal(new[] { "yes" }, handler.Request!.Headers.GetValues("X-Caller"));
+        }
+
         [Fact]
         public async Task TheReplysDeclaredCharsetIsUsed()
         {

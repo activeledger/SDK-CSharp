@@ -263,6 +263,11 @@ namespace Activeledger
             using var request = new HttpRequestMessage(HttpMethod.Post, BaseUrl + "/")
             {
                 Content = new StringContent(body, new UTF8Encoding(false), "application/json"),
+#if NET5_0_OR_GREATER
+                // SendAsync does not apply these two; the other defaults it does.
+                Version = _http.DefaultRequestVersion,
+                VersionPolicy = _http.DefaultVersionPolicy,
+#endif
             };
             try
             {
