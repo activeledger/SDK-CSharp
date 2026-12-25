@@ -40,15 +40,17 @@ namespace Activeledger.Tests
             Assert.Equal(expected, CanonicalJson.JsNumber(value));
         }
 
-        // The ledger holds every number as a double, so an integer a double
-        // cannot hold is refused.
+        // The ledger holds every number as a double, so an integer that
+        // would come back as different digits is refused.
         [Theory]
         [InlineData(9007199254740993L)]
         [InlineData(-9007199254740993L)]
+        [InlineData((1L << 60) + 1)]
+        [InlineData(1152921504606847001L)]
         [InlineData((1L << 62) + 1)]
         [InlineData(long.MaxValue)]
         [InlineData(long.MinValue + 1)]
-        public void AnIntegerThatIsNotExactAsADoubleIsRefused(long value)
+        public void AnIntegerJavaScriptWouldChangeIsRefused(long value)
         {
             var error = Assert.Throws<ArgumentException>(() => new JsonObject().Set("n", value));
             Assert.StartsWith($"{value} cannot be represented exactly", error.Message);
@@ -60,10 +62,24 @@ namespace Activeledger.Tests
         [InlineData(9007199254740993UL)]
         [InlineData((1UL << 63) + 1)]
         [InlineData(ulong.MaxValue)]
-        public void AnUnsignedIntegerThatIsNotExactAsADoubleIsRefused(ulong value)
+        public void AnUnsignedIntegerJavaScriptWouldChangeIsRefused(ulong value)
         {
             Assert.Throws<ArgumentException>(() => new JsonObject().Set("n", value));
             Assert.Throws<ArgumentException>(() => new JsonArray().Add(value));
+        }
+
+        // Not exact as doubles, but JavaScript prints the same digits.
+        [Fact]
+        public void AnIntegerJavaScriptPrintsUnchangedIsAccepted()
+        {
+            Assert.Equal(
+                "[1152921504606847000,-1152921504606847000,1152921504606847000,9223372036854776000]",
+                CanonicalJson.Stringify(new JsonArray()
+                    .Add(1152921504606847000L).Add(-1152921504606847000L)
+                    .Add(1152921504606847000UL).Add(9223372036854776000UL)));
+            // 2^60 is exact and is written as JavaScript writes it.
+            Assert.Equal("[1152921504606847000]",
+                CanonicalJson.Stringify(new JsonArray().Add(1152921504606846976L)));
         }
 
         [Fact]

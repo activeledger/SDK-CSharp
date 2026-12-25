@@ -290,9 +290,11 @@ signed); the node refuses it together with `$leader`, so `Build` does too.
 
 - Any `$stream` given in an input or output payload must be a string
   (null counts as not set), or `Build` throws `InvalidOperationException`.
-- An integer must be exact as a JavaScript number, because that is how the
-  ledger holds it. Every integer up to 2^53 is. A larger one that is not, such
-  as `9007199254740993`, throws `ArgumentException`: send it as a string.
+- An integer must keep its value as a JavaScript number, because that is how
+  the ledger holds it. Every integer up to 2^53 does. A larger one is accepted
+  if it is exact as a double or JavaScript prints the same digits
+  (`1152921504606847000`). Any other, such as `9007199254740993`, throws
+  `ArgumentException`: send it as a string.
   Send .NET ticks or nanoseconds as a string.
 
 Onboarding is different in two ways that catch every port, so it has its own

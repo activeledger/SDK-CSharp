@@ -48,11 +48,11 @@ namespace Activeledger
         public JsonObject Set(string key, string value) => Set(key, new JsonString(value));
 
         /// <summary>Adds or replaces an integer value.</summary>
-        /// <exception cref="ArgumentException">The value is not exact as a JavaScript number.</exception>
+        /// <exception cref="ArgumentException">JavaScript would hold and print the value as a different one.</exception>
         public JsonObject Set(string key, long value) => Set(key, new JsonNumber(value));
 
         /// <summary>Adds or replaces an integer value.</summary>
-        /// <exception cref="ArgumentException">The value is not exact as a JavaScript number.</exception>
+        /// <exception cref="ArgumentException">JavaScript would hold and print the value as a different one.</exception>
         public JsonObject Set(string key, ulong value) => Set(key, new JsonNumber(value));
 
         /// <summary>Adds or replaces a numeric value.</summary>
@@ -102,11 +102,11 @@ namespace Activeledger
         public JsonArray Add(string value) => Add(new JsonString(value));
 
         /// <summary>Appends an integer.</summary>
-        /// <exception cref="ArgumentException">The value is not exact as a JavaScript number.</exception>
+        /// <exception cref="ArgumentException">JavaScript would hold and print the value as a different one.</exception>
         public JsonArray Add(long value) => Add(new JsonNumber(value));
 
         /// <summary>Appends an integer.</summary>
-        /// <exception cref="ArgumentException">The value is not exact as a JavaScript number.</exception>
+        /// <exception cref="ArgumentException">JavaScript would hold and print the value as a different one.</exception>
         public JsonArray Add(ulong value) => Add(new JsonNumber(value));
 
         /// <summary>Appends a number.</summary>
@@ -144,31 +144,38 @@ namespace Activeledger
         public JsonNumber(double value) => Value = value;
 
         /// <summary>
-        /// Wraps an integer. It must be exact as a JavaScript number: the ledger
-        /// holds every number as a double and would store a different value.
+        /// Wraps an integer. The ledger holds every number as a double, so an
+        /// integer is refused when a double cannot hold it exactly and JavaScript
+        /// prints that double as different digits.
         /// </summary>
-        /// <exception cref="ArgumentException">The value is not exact as a JavaScript number.</exception>
+        /// <exception cref="ArgumentException">JavaScript would hold and print the value as a different one.</exception>
         public JsonNumber(long value)
         {
             Value = value;
             // long.MaxValue rounds up to 2^63, which does not fit back in a
             // long, so that bound is checked before casting back.
-            if (Value >= 9223372036854775808.0 || (long)Value != value)
-                throw NotExact(value.ToString(CultureInfo.InvariantCulture));
+            var exact = Value < 9223372036854775808.0 && (long)Value == value;
+            RequireUnchanged(exact, value.ToString(CultureInfo.InvariantCulture));
         }
 
         /// <inheritdoc cref="JsonNumber(long)"/>
         public JsonNumber(ulong value)
         {
             Value = value;
-            if (Value >= 18446744073709551616.0 || (ulong)Value != value)
-                throw NotExact(value.ToString(CultureInfo.InvariantCulture));
+            var exact = Value < 18446744073709551616.0 && (ulong)Value == value;
+            RequireUnchanged(exact, value.ToString(CultureInfo.InvariantCulture));
         }
 
-        private static ArgumentException NotExact(string value) =>
-            new ArgumentException(
-                value + " cannot be represented exactly as a JavaScript number - " +
-                "the ledger would store a different value. Send it as a string.");
+        private void RequireUnchanged(bool exact, string value)
+        {
+            // 1152921504606847000 is not exact, but JavaScript prints those digits.
+            if (!exact && CanonicalJson.JsNumber(Value) != value)
+            {
+                throw new ArgumentException(
+                    value + " cannot be represented exactly as a JavaScript number - " +
+                    "the ledger would store a different value. Send it as a string.");
+            }
+        }
 
         /// <summary>The value.</summary>
         public double Value { get; }
