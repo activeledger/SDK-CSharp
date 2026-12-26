@@ -68,7 +68,7 @@ if (!response.Committed)
 }
 ```
 
-**Next release** (not in v2.6.1): the client URL must be the node's own URL,
+**From v2.7.0**: the client URL must be the node's own URL,
 because redirects are not followed: a 3xx reply is a response with `Committed`
 false. If you pass your own `HttpClient`, set `AllowAutoRedirect = false` on its
 handler. A reply may be up to 32 MiB; a larger one throws
@@ -286,7 +286,7 @@ own vote; it only applies when the streams written belong to one node. Both
 are signed. `Territoriality(node)` sets `$territoriality` on the envelope (not
 signed); the node refuses it together with `$leader`, so `Build` does too.
 
-**Next release** (not in v2.6.1):
+**From v2.7.0**:
 
 - Any `$stream` given in an input or output payload must be a string
   (null counts as not set), or `Build` throws `InvalidOperationException`.
