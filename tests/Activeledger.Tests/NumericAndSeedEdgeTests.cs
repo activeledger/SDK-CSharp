@@ -40,13 +40,69 @@ namespace Activeledger.Tests
             Assert.Equal(expected, CanonicalJson.JsNumber(value));
         }
 
-        // A long is widened to a double, as the ledger's JavaScript would
-        // parse it, so the extremes lose their low digits.
-        [Fact]
-        public void LongExtremesTakeDoublePrecisionLikeEverythingElse()
+        // The ledger holds every number as a double, so an integer that
+        // would come back as different digits is refused.
+        [Theory]
+        [InlineData(9007199254740993L)]
+        [InlineData(-9007199254740993L)]
+        [InlineData((1L << 60) + 1)]
+        [InlineData(1152921504606847001L)]
+        [InlineData((1L << 62) + 1)]
+        [InlineData(long.MaxValue)]
+        [InlineData(long.MinValue + 1)]
+        public void AnIntegerJavaScriptWouldChangeIsRefused(long value)
         {
-            Assert.Equal("{\"n\":9223372036854776000}",
-                CanonicalJson.Stringify(new JsonObject().Set("n", long.MaxValue)));
+            var error = Assert.Throws<ArgumentException>(() => new JsonObject().Set("n", value));
+            Assert.StartsWith($"{value} cannot be represented exactly", error.Message);
+            Assert.Throws<ArgumentException>(() => new JsonArray().Add(value));
+            Assert.Throws<ArgumentException>(() => new JsonNumber(value));
+        }
+
+        [Theory]
+        [InlineData(9007199254740993UL)]
+        [InlineData((1UL << 63) + 1)]
+        [InlineData(ulong.MaxValue)]
+        public void AnUnsignedIntegerJavaScriptWouldChangeIsRefused(ulong value)
+        {
+            Assert.Throws<ArgumentException>(() => new JsonObject().Set("n", value));
+            Assert.Throws<ArgumentException>(() => new JsonArray().Add(value));
+        }
+
+        // The doubles either side of a power of two are not evenly spaced.
+        [Theory]
+        [InlineData(-24, "5.960464477539063e-8")]
+        [InlineData(89, "6.189700196426902e+26")]
+        [InlineData(-1017, "7.120236347223045e-307")]
+        public void PowersOfTwoPrintTheShortestForm(int exponent, string expected)
+        {
+            Assert.Equal(expected, CanonicalJson.JsNumber(Math.Pow(2, exponent)));
+            Assert.Equal("-" + expected, CanonicalJson.JsNumber(-Math.Pow(2, exponent)));
+        }
+
+        // Not exact as doubles, but JavaScript prints the same digits.
+        [Fact]
+        public void AnIntegerJavaScriptPrintsUnchangedIsAccepted()
+        {
+            Assert.Equal(
+                "[1152921504606847000,-1152921504606847000,1152921504606847000,9223372036854776000]",
+                CanonicalJson.Stringify(new JsonArray()
+                    .Add(1152921504606847000L).Add(-1152921504606847000L)
+                    .Add(1152921504606847000UL).Add(9223372036854776000UL)));
+            // 2^60 is exact and is written as JavaScript writes it.
+            Assert.Equal("[1152921504606847000]",
+                CanonicalJson.Stringify(new JsonArray().Add(1152921504606846976L)));
+        }
+
+        [Fact]
+        public void AnIntegerThatIsExactAsADoubleIsWrittenAsJavaScriptWritesIt()
+        {
+            Assert.Equal(
+                "[9007199254740991,-9007199254740991,9007199254740992,-9007199254740992," +
+                "9007199254740994,4611686018427388000,-9223372036854776000,9223372036854776000]",
+                CanonicalJson.Stringify(new JsonArray()
+                    .Add(9007199254740991L).Add(-9007199254740991L)
+                    .Add(9007199254740992L).Add(-9007199254740992L)
+                    .Add(9007199254740994L).Add(1L << 62).Add(long.MinValue).Add(1UL << 63)));
             Assert.Equal("{\"n\":-9223372036854776000}",
                 CanonicalJson.Stringify(new JsonObject().Set("n", long.MinValue)));
             Assert.Equal("[0,1,-1]",
@@ -154,8 +210,8 @@ namespace Activeledger.Tests
 
             var error = Assert.Throws<ArgumentException>(() => RecoveryPhrase.Validate(phrase));
 
-            Assert.Contains("word 12", error.Message);
-            Assert.Contains("zzzzzz", error.Message);
+            Assert.Contains("word 12 ", error.Message);
+            Assert.DoesNotContain("zzzzzz", error.Message);
         }
 
         // The wordlist is lowercase, and matching is exact: a capitalised

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Net.Http;
 using System.Runtime.CompilerServices;
@@ -186,6 +187,9 @@ namespace Activeledger
     /// <summary>A connection to one Activeledger node.</summary>
     public sealed class ActiveledgerClient : IDisposable
     {
+        /// <summary>The largest reply body accepted, in bytes (32 MiB).</summary>
+        private const long MaxReplyBytes = 32L * 1024 * 1024;
+
         private readonly HttpClient _http;
         private readonly bool _ownsHttp;
 
@@ -198,7 +202,9 @@ namespace Activeledger
         /// <param name="http">
         /// An HttpClient to use. When supplied it is the caller's to dispose,
         /// which is what lets it be shared or configured with a proxy, a
-        /// timeout or client certificates.
+        /// timeout or client certificates. Turn off <c>AllowAutoRedirect</c> on
+        /// its handler, as the client created here does: a redirect setting
+        /// cannot be changed from outside the handler.
         /// </param>
         /// <param name="coreUrl">
         /// The Activecore URL, which serves the event streams. This is a
@@ -214,7 +220,7 @@ namespace Activeledger
             CoreUrl = coreUrl?.TrimEnd('/');
 #pragma warning restore CS0618
             _ownsHttp = http is null;
-            _http = http ?? new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+            _http = http ?? new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(30) };
         }
 
         /// <summary>The node URL, without a trailing slash.</summary>
@@ -236,14 +242,93 @@ namespace Activeledger
         /// For envelopes built elsewhere, and for testing rejection paths -- a
         /// tampered body cannot be expressed through <see cref="SubmitAsync"/>,
         /// because the builder would re-sign it into a valid transaction.
+        /// A redirect is not followed: a 3xx reply comes back as a response that
+        /// is not committed, so the base URL must be the node's own.
         /// </remarks>
+        /// <exception cref="HttpRequestException">
+        /// The request failed, or the reply body is larger than 32 MiB.
+        /// </exception>
+        /// <exception cref="TaskCanceledException">
+        /// <paramref name="cancellationToken"/> was cancelled, or the client's
+        /// timeout elapsed, in which case the inner exception is a
+        /// <see cref="TimeoutException"/>.
+        /// </exception>
         public async Task<LedgerResponse> SubmitRawAsync(string body, CancellationToken cancellationToken = default)
         {
-            using var content = new StringContent(body, new UTF8Encoding(false), "application/json");
-            using var response = await _http.PostAsync(BaseUrl + "/", content, cancellationToken)
-                .ConfigureAwait(false);
-            var raw = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-            return new LedgerResponse(raw, (int)response.StatusCode);
+            // HttpClient.Timeout stops at the headers with ResponseHeadersRead,
+            // so the same limit is applied here to the body as well.
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(_http.Timeout);
+
+            using var request = new HttpRequestMessage(HttpMethod.Post, BaseUrl + "/")
+            {
+                Content = new StringContent(body, new UTF8Encoding(false), "application/json"),
+#if NET5_0_OR_GREATER
+                // SendAsync does not apply these two; the other defaults it does.
+                Version = _http.DefaultRequestVersion,
+                VersionPolicy = _http.DefaultVersionPolicy,
+#endif
+            };
+            try
+            {
+                using var response = await _http
+                    .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
+                    .ConfigureAwait(false);
+                var raw = await ReadBodyAsync(response.Content, timeout.Token).ConfigureAwait(false);
+                return new LedgerResponse(raw, (int)response.StatusCode);
+            }
+            // The same exceptions HttpClient itself reports, rather than ones
+            // that carry the linked token above.
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw new TaskCanceledException(Task.FromCanceled(cancellationToken));
+            }
+            catch (OperationCanceledException e) when (timeout.IsCancellationRequested)
+            {
+                var message = "The request was canceled due to the configured HttpClient.Timeout of " +
+                    $"{_http.Timeout.TotalSeconds.ToString(CultureInfo.InvariantCulture)} seconds elapsing.";
+                throw new TaskCanceledException(message, new TimeoutException(message, e));
+            }
+        }
+
+        private async Task<string> ReadBodyAsync(HttpContent content, CancellationToken cancellationToken)
+        {
+            var limit = Math.Min(MaxReplyBytes, _http.MaxResponseContentBufferSize);
+            using var stream = await content.ReadAsStreamAsync().ConfigureAwait(false);
+            // Disposing the stream interrupts a pending read on frameworks
+            // where the token alone does not.
+            using var registration = cancellationToken.Register(
+                static state => ((Stream)state!).Dispose(), stream);
+
+            using var buffer = new MemoryStream();
+            var chunk = new byte[81920];
+            try
+            {
+                int read;
+                while ((read = await stream.ReadAsync(chunk, 0, chunk.Length, cancellationToken)
+                           .ConfigureAwait(false)) > 0)
+                {
+                    if (buffer.Length + read > limit)
+                    {
+                        throw new HttpRequestException($"The reply is larger than the {limit} byte limit");
+                    }
+                    buffer.Write(chunk, 0, read);
+                }
+            }
+            catch (Exception) when (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
+            catch (IOException e)
+            {
+                throw new HttpRequestException("Error while reading the reply", e);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // Through HttpContent so the reply's declared charset still applies.
+            using var bytes = new ByteArrayContent(buffer.ToArray());
+            bytes.Headers.ContentType = content.Headers.ContentType;
+            return await bytes.ReadAsStringAsync().ConfigureAwait(false);
         }
 
         /// <summary>

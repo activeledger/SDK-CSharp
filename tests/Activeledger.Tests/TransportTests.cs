@@ -325,7 +325,231 @@ namespace Activeledger.Tests
             Assert.Equal(padding.Length, response.Responses[0].GetProperty("blob").GetString()!.Length);
         }
 
+        [Theory]
+        [InlineData(302)]
+        [InlineData(307)]
+        [InlineData(308)]
+        public async Task ARedirectIsReportedAndNotFollowed(int status)
+        {
+            using var server = new Loopback((s, _) => Write(s,
+                $"HTTP/1.1 {status} Status\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+            using var client = new ActiveledgerClient(server.Url);
+
+            var response = await client.SubmitRawAsync("{}");
+
+            Assert.False(response.Committed);
+            Assert.Equal(status, response.StatusCode);
+            Assert.Single(server.Requests);
+        }
+
+        [Fact]
+        public async Task AReplyIsReadUpToTheSizeLimitAndRefusedAboveIt()
+        {
+            const int limit = 32 * 1024 * 1024;
+            var size = limit;
+            using var server = new Loopback((s, _) => Reply(s, 200, new string(' ', size)));
+            using var client = new ActiveledgerClient(server.Url);
+
+            Assert.Equal(limit, (await client.SubmitRawAsync("{}")).Raw.Length);
+
+            size = limit + 1;
+            var error = await Assert.ThrowsAsync<HttpRequestException>(() => client.SubmitRawAsync("{}"));
+            Assert.Contains("byte limit", error.Message);
+        }
+
+        [Fact]
+        public async Task ASmallerBufferLimitOnTheCallersHttpClientApplies()
+        {
+            var size = 1000;
+            using var server = new Loopback((s, _) => Reply(s, 200, new string(' ', size)));
+            using var http = new HttpClient { MaxResponseContentBufferSize = 1000 };
+            using var client = new ActiveledgerClient(server.Url, http);
+
+            Assert.Equal(1000, (await client.SubmitRawAsync("{}")).Raw.Length);
+
+            size = 1001;
+            var error = await Assert.ThrowsAsync<HttpRequestException>(() => client.SubmitRawAsync("{}"));
+            Assert.Contains("1000 byte limit", error.Message);
+        }
+
+        private sealed class RecordingHandler : HttpMessageHandler
+        {
+            public HttpRequestMessage? Request { get; private set; }
+
+            protected override Task<HttpResponseMessage> SendAsync(
+                HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                Request = request;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") });
+            }
+        }
+
+        [Fact]
+        public async Task TheCallersHttpClientVersionDefaultsApplyToASubmission()
+        {
+            var handler = new RecordingHandler();
+            using var http = new HttpClient(handler)
+            {
+                DefaultRequestVersion = HttpVersion.Version20,
+                DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            };
+            using var client = new ActiveledgerClient("http://127.0.0.1", http);
+
+            await client.SubmitRawAsync("{}");
+
+            Assert.Equal(HttpVersion.Version20, handler.Request!.Version);
+            Assert.Equal(HttpVersionPolicy.RequestVersionExact, handler.Request.VersionPolicy);
+        }
+
+        [Fact]
+        public async Task TheCallersHttpClientDefaultHeadersApplyToASubmission()
+        {
+            var handler = new RecordingHandler();
+            using var http = new HttpClient(handler);
+            http.DefaultRequestHeaders.Add("X-Caller", "yes");
+            using var client = new ActiveledgerClient("http://127.0.0.1", http);
+
+            await client.SubmitRawAsync("{}");
+
+            Assert.Equal(new[] { "yes" }, handler.Request!.Headers.GetValues("X-Caller"));
+        }
+
+        [Fact]
+        public async Task TheReplysDeclaredCharsetIsUsed()
+        {
+            using var server = new Loopback(async (s, _) =>
+            {
+                await Write(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=iso-8859-1\r\n" +
+                    "Content-Length: 1\r\nConnection: close\r\n\r\n");
+                await s.WriteAsync(new byte[] { 0xE9 }, 0, 1);
+            });
+            using var client = new ActiveledgerClient(server.Url);
+
+            Assert.Equal("é", (await client.SubmitRawAsync("{}")).Raw);
+        }
+
         // ---- transport failures ----
+
+        /// <summary>
+        /// A reply body whose read ignores the token and ends only when the
+        /// stream is disposed, as on .NET Framework.
+        /// </summary>
+        private sealed class ReadEndsOnDispose : Stream
+        {
+            private readonly TaskCompletionSource<int> _read =
+                new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly bool _endsCleanly;
+
+            public ReadEndsOnDispose(bool endsCleanly) => _endsCleanly = endsCleanly;
+
+            public TaskCompletionSource<bool> Reading { get; } =
+                new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token)
+            {
+                Reading.TrySetResult(true);
+                return _read.Task;
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (_endsCleanly) _read.TrySetResult(0);
+                else _read.TrySetException(new ObjectDisposedException(nameof(ReadEndsOnDispose)));
+                base.Dispose(disposing);
+            }
+
+            public override bool CanRead => true;
+            public override bool CanSeek => false;
+            public override bool CanWrite => false;
+            public override long Length => throw new NotSupportedException();
+            public override long Position
+            {
+                get => throw new NotSupportedException();
+                set => throw new NotSupportedException();
+            }
+            public override void Flush() { }
+            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        }
+
+        private sealed class StreamReply : HttpMessageHandler
+        {
+            private readonly Stream _body;
+
+            public StreamReply(Stream body) => _body = body;
+
+            protected override Task<HttpResponseMessage> SendAsync(
+                HttpRequestMessage request, CancellationToken cancellationToken) =>
+                Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(_body) });
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task CancellingEndsABodyReadThatIgnoresTheToken(bool endsCleanly)
+        {
+            var body = new ReadEndsOnDispose(endsCleanly);
+            using var http = new HttpClient(new StreamReply(body));
+            using var client = new ActiveledgerClient("http://127.0.0.1", http);
+            using var cancel = new CancellationTokenSource();
+
+            var submit = client.SubmitRawAsync("{}", cancel.Token);
+            await body.Reading.Task.WaitAsync(Patience);
+            cancel.Cancel();
+
+            var error = await Assert.ThrowsAsync<TaskCanceledException>(() => submit.WaitAsync(Patience));
+            Assert.Equal(cancel.Token, error.CancellationToken);
+        }
+
+        /// <summary>A server that stalls before the headers, or part way through the body.</summary>
+        private static Loopback Stalling(bool afterHeaders, TaskCompletionSource<bool> stalled) =>
+            new Loopback(async (s, _) =>
+            {
+                if (afterHeaders)
+                {
+                    await Write(s, "HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{");
+                }
+                stalled.TrySetResult(true);
+                await WaitForDisconnect(s);
+            });
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ATimeoutIsATaskCanceledExceptionWithATimeoutExceptionInside(bool afterHeaders)
+        {
+            using var server = Stalling(afterHeaders, new TaskCompletionSource<bool>());
+            using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(300) };
+            using var client = new ActiveledgerClient(server.Url, http);
+
+            var error = await Assert.ThrowsAsync<TaskCanceledException>(
+                () => client.SubmitRawAsync("{}")).WaitAsync(Patience);
+
+            Assert.IsType<TimeoutException>(error.InnerException);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ACallersCancellationCarriesTheCallersToken(bool afterHeaders)
+        {
+            var stalled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var server = Stalling(afterHeaders, stalled);
+            using var client = new ActiveledgerClient(server.Url);
+            using var cancel = new CancellationTokenSource();
+
+            var submit = client.SubmitRawAsync("{}", cancel.Token);
+            await stalled.Task.WaitAsync(Patience);
+            // Long enough for the client to have read the headers it was sent.
+            await Task.Delay(200);
+            cancel.Cancel();
+
+            var error = await Assert.ThrowsAsync<TaskCanceledException>(() => submit).WaitAsync(Patience);
+            Assert.Equal(cancel.Token, error.CancellationToken);
+            Assert.IsNotType<TimeoutException>(error.InnerException);
+        }
 
         [Fact]
         public async Task ARefusedConnectionSurfacesAsAnHttpRequestExceptionOnEveryCall()
@@ -562,6 +786,22 @@ namespace Activeledger.Tests
                 () => client.SubscribeAsync("/events").ToListAsync());
 
             Assert.Equal((HttpStatusCode)status, error.StatusCode);
+        }
+
+        [Theory]
+        [InlineData(302)]
+        [InlineData(307)]
+        public async Task ASubscriptionReportsARedirectAndDoesNotFollowIt(int status)
+        {
+            using var server = new Loopback((s, _) => Write(s,
+                $"HTTP/1.1 {status} Status\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+            using var client = new ActiveledgerClient(server.Url);
+
+            var error = await Assert.ThrowsAsync<HttpRequestException>(
+                () => client.SubscribeAsync("/events").ToListAsync());
+
+            Assert.Equal((HttpStatusCode)status, error.StatusCode);
+            Assert.Single(server.Requests);
         }
 
         [Fact]

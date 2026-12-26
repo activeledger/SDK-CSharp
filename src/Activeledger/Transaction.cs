@@ -211,7 +211,8 @@ namespace Activeledger
 
         /// <summary>
         /// Signs and returns the transaction. Throws if namespace, contract or
-        /// any input is missing.
+        /// any input is missing, or a <c>$stream</c> in <c>$i</c> or <c>$o</c>
+        /// is not a string.
         /// </summary>
         public Transaction Build()
         {
@@ -221,6 +222,8 @@ namespace Activeledger
                 throw new InvalidOperationException("contract is required");
             if (_signers.Count == 0)
                 throw new InvalidOperationException("at least one input with a signing key is required");
+            RequireStringStreams("$i", _inputs);
+            RequireStringStreams("$o", _outputs);
             // The node tests $territoriality for truthiness, so an empty
             // string is not territorial and does not conflict with leader.
             if (_leader && !string.IsNullOrEmpty(_territoriality))
@@ -244,6 +247,19 @@ namespace Activeledger
                 sigs[label] = Convert.ToBase64String(_signers[label].Sign(message));
             }
             return new Transaction(body, sigs, _signOrder, selfSign: false, _territoriality);
+        }
+
+        private static void RequireStringStreams(string section, JsonObject streams)
+        {
+            foreach (var entry in streams.Entries())
+            {
+                // The node treats a null $stream as not set.
+                if (entry.Value is JsonObject payload && payload.Get("$stream") is { } stream &&
+                    !(stream is JsonString))
+                {
+                    throw new InvalidOperationException($"$stream in {section} \"{entry.Key}\" must be a string");
+                }
+            }
         }
     }
 }

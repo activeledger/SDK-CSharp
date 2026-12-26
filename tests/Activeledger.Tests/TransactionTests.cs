@@ -236,6 +236,35 @@ namespace Activeledger.Tests
         }
 
         [Fact]
+        public void AStreamThatIsNotAStringIsRefused()
+        {
+            static TransactionBuilder Start() => Transaction.Builder().Namespace("default").Contract("c");
+
+            foreach (var payload in new[]
+            {
+                new JsonObject().Set("$stream", 5),
+                new JsonObject().Set("$stream", true),
+                new JsonObject().Set("$stream", new JsonObject()),
+            })
+            {
+                var input = Assert.Throws<InvalidOperationException>(
+                    () => Start().Input("label", Key(), payload).Build());
+                Assert.Equal("$stream in $i \"label\" must be a string", input.Message);
+                var output = Assert.Throws<InvalidOperationException>(
+                    () => Start().Input("sid", Key()).Output("label", payload).Build());
+                Assert.Equal("$stream in $o \"label\" must be a string", output.Message);
+            }
+
+            var named = new JsonObject().Set("$stream", "sid");
+            Assert.Contains("\"$stream\":\"sid\"",
+                Start().Input("label", Key(), named).Output("to", named).Build().ToJson());
+
+            // The node treats null as not set, so it is written as given.
+            Assert.Contains("\"$i\":{\"sid\":{\"$stream\":null}}",
+                Start().Input("sid", Key(), new JsonObject().SetNull("$stream")).Build().ToJson());
+        }
+
+        [Fact]
         public void LeaderAndTerritorialityAreRefusedTogether()
         {
             var builder = Transaction.Builder()

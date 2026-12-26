@@ -48,7 +48,12 @@ namespace Activeledger
         public JsonObject Set(string key, string value) => Set(key, new JsonString(value));
 
         /// <summary>Adds or replaces an integer value.</summary>
+        /// <exception cref="ArgumentException">JavaScript would hold and print the value as a different one.</exception>
         public JsonObject Set(string key, long value) => Set(key, new JsonNumber(value));
+
+        /// <summary>Adds or replaces an integer value.</summary>
+        /// <exception cref="ArgumentException">JavaScript would hold and print the value as a different one.</exception>
+        public JsonObject Set(string key, ulong value) => Set(key, new JsonNumber(value));
 
         /// <summary>Adds or replaces a numeric value.</summary>
         public JsonObject Set(string key, double value) => Set(key, new JsonNumber(value));
@@ -97,7 +102,12 @@ namespace Activeledger
         public JsonArray Add(string value) => Add(new JsonString(value));
 
         /// <summary>Appends an integer.</summary>
+        /// <exception cref="ArgumentException">JavaScript would hold and print the value as a different one.</exception>
         public JsonArray Add(long value) => Add(new JsonNumber(value));
+
+        /// <summary>Appends an integer.</summary>
+        /// <exception cref="ArgumentException">JavaScript would hold and print the value as a different one.</exception>
+        public JsonArray Add(ulong value) => Add(new JsonNumber(value));
 
         /// <summary>Appends a number.</summary>
         public JsonArray Add(double value) => Add(new JsonNumber(value));
@@ -132,6 +142,40 @@ namespace Activeledger
     {
         /// <summary>Wraps a numeric value.</summary>
         public JsonNumber(double value) => Value = value;
+
+        /// <summary>
+        /// Wraps an integer. The ledger holds every number as a double, so an
+        /// integer is refused when a double cannot hold it exactly and JavaScript
+        /// prints that double as different digits.
+        /// </summary>
+        /// <exception cref="ArgumentException">JavaScript would hold and print the value as a different one.</exception>
+        public JsonNumber(long value)
+        {
+            Value = value;
+            // long.MaxValue rounds up to 2^63, which does not fit back in a
+            // long, so that bound is checked before casting back.
+            var exact = Value < 9223372036854775808.0 && (long)Value == value;
+            RequireUnchanged(exact, value.ToString(CultureInfo.InvariantCulture));
+        }
+
+        /// <inheritdoc cref="JsonNumber(long)"/>
+        public JsonNumber(ulong value)
+        {
+            Value = value;
+            var exact = Value < 18446744073709551616.0 && (ulong)Value == value;
+            RequireUnchanged(exact, value.ToString(CultureInfo.InvariantCulture));
+        }
+
+        private void RequireUnchanged(bool exact, string value)
+        {
+            // 1152921504606847000 is not exact, but JavaScript prints those digits.
+            if (!exact && CanonicalJson.JsNumber(Value) != value)
+            {
+                throw new ArgumentException(
+                    value + " cannot be represented exactly as a JavaScript number - " +
+                    "the ledger would store a different value. Send it as a string.");
+            }
+        }
 
         /// <summary>The value.</summary>
         public double Value { get; }
@@ -360,6 +404,22 @@ namespace Activeledger
                 {
                     text = candidate;
                     break;
+                }
+
+                // At a power of two the doubles below are closer together than
+                // those above, so the nearest decimal can miss where the next
+                // one up round-trips. A last digit of 9 would carry into a
+                // shorter decimal, which an earlier pass has already tried.
+                var last = candidate.IndexOf('E') - 1;
+                if (candidate[last] != '9')
+                {
+                    var up = candidate.Substring(0, last) + (char)(candidate[last] + 1) + candidate.Substring(last + 1);
+                    if (double.TryParse(up, NumberStyles.Float, CultureInfo.InvariantCulture, out back)
+                        && back == value)
+                    {
+                        text = up;
+                        break;
+                    }
                 }
             }
 
