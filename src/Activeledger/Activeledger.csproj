@@ -36,8 +36,8 @@
        consumer pulls nothing extra - and so .NET Framework and Unity
        consumers are not shut out. -->
   <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0'">
-    <PackageReference Include="System.Text.Json" Version="8.0.5" />
-    <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="8.0.0" />
+    <PackageReference Include="System.Text.Json" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Bcl.AsyncInterfaces" Version="11.0.1" />
   </ItemGroup>
 
   <ItemGroup>
